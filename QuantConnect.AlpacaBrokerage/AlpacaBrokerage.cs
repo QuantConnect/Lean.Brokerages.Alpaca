@@ -166,6 +166,21 @@ namespace QuantConnect.Brokerages.Alpaca
         }
 
         /// <summary>
+        /// Creates a brokerage which places its orders through the given trading client without connecting, for hermetic tests
+        /// that hand it the trade updates
+        /// </summary>
+        internal AlpacaBrokerage(IAlpacaTradingClient tradingClient, IOrderProvider orderProvider, ISecurityProvider securityProvider) : base("Alpaca")
+        {
+            _isInitialized = true;
+            _tradingClient = tradingClient;
+            _orderProvider = orderProvider;
+            _securityProvider = securityProvider;
+            _messageHandler = new(HandleTradeUpdate, ConcurrencyEnabled);
+            _symbolMapper = new AlpacaBrokerageSymbolMapper(_tradingClient);
+            _orderStreamReadyEvent.Set();
+        }
+
+        /// <summary>
         /// Initializes this instance
         /// </summary>
         private void Initialize(string apiKey, string apiKeySecret, string accessToken, bool isPaperTrading, IOrderProvider orderProvider, ISecurityProvider securityProvider)
@@ -819,9 +834,9 @@ namespace QuantConnect.Brokerages.Alpaca
                     foreach (var (leanOrder, brokerageOrder) in brokerageOrders)
                     {
                         leanOrder.BrokerId.Add(brokerageOrder.OrderId.ToString());
-                        if (leanOrder.IsWaitingForTrigger())
+                        if (leanOrder != baseLeanOrder)
                         {
-                            // held orders do not get a new event until they are triggered, but they can be canceled before
+                            // held orders do not get a new event until they are released, but they can be canceled or expire before
                             _duplicationExecutionOrderIdByBrokerageOrderId.TryAdd(brokerageOrder.OrderId, []);
                         }
                     }
@@ -914,9 +929,7 @@ namespace QuantConnect.Brokerages.Alpaca
                 {
                     case TradeEvent.New:
                     case TradeEvent.PendingNew:
-                    case TradeEvent.Held:
-                        // we don't send anything for this event. A held leg of an advanced order, such as the stop leg of an oco,
-                        // gets no new event until it is released, but it can be canceled or expire before
+                        // we don't send anything for this event
                         _duplicationExecutionOrderIdByBrokerageOrderId.TryAdd(obj.Order.OrderId, []);
                         return;
                     case TradeEvent.Rejected:
