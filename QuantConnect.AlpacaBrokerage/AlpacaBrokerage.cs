@@ -166,21 +166,6 @@ namespace QuantConnect.Brokerages.Alpaca
         }
 
         /// <summary>
-        /// Creates a brokerage which places its orders through the given trading client without connecting, for hermetic tests
-        /// that hand it the trade updates
-        /// </summary>
-        internal AlpacaBrokerage(IAlpacaTradingClient tradingClient, IOrderProvider orderProvider, ISecurityProvider securityProvider) : base("Alpaca")
-        {
-            _isInitialized = true;
-            _tradingClient = tradingClient;
-            _orderProvider = orderProvider;
-            _securityProvider = securityProvider;
-            _messageHandler = new(HandleTradeUpdate, ConcurrencyEnabled);
-            _symbolMapper = new AlpacaBrokerageSymbolMapper(_tradingClient);
-            _orderStreamReadyEvent.Set();
-        }
-
-        /// <summary>
         /// Initializes this instance
         /// </summary>
         private void Initialize(string apiKey, string apiKeySecret, string accessToken, bool isPaperTrading, IOrderProvider orderProvider, ISecurityProvider securityProvider)

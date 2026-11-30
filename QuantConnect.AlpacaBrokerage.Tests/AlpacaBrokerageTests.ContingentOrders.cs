@@ -14,6 +14,7 @@
 */
 
 using NUnit.Framework;
+using QuantConnect.Orders;
 using QuantConnect.Tests;
 using QuantConnect.Tests.Brokerages;
 
@@ -59,6 +60,20 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         public override void ContingentOrdersTrigger(ContingentOrderTestParameters parameters)
         {
             base.ContingentOrdersTrigger(parameters);
+        }
+
+        [Test, Explicit("Requires an Alpaca account")]
+        public void CancelOrderWhenOneCancelsOtherEmitsCanceledForBothOrders()
+        {
+            PlaceOrderWaitForStatus(ContingentMarket.CreateLongOrder(GetDefaultQuantity()));
+
+            var takeProfit = ContingentLimit.CreateShortOrder(GetDefaultQuantity());
+            var stopLoss = ContingentStop.CreateShortOrder(GetDefaultQuantity());
+            OrderContingency.Relate(ContingencyType.OneCancelsOther, [takeProfit, stopLoss]);
+            PlaceOrderWaitForStatus([takeProfit, stopLoss], OrderStatus.Submitted);
+
+            Assert.IsTrue(Brokerage.CancelOrder(takeProfit), $"Brokerage failed to cancel the order: {takeProfit}");
+            WaitForOrders(() => takeProfit.Status == OrderStatus.Canceled && stopLoss.Status == OrderStatus.Canceled, "the take profit and the stop loss canceled");
         }
     }
 }
