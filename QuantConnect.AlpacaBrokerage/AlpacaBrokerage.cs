@@ -914,7 +914,9 @@ namespace QuantConnect.Brokerages.Alpaca
                 {
                     case TradeEvent.New:
                     case TradeEvent.PendingNew:
-                        // we don't send anything for this event
+                    case TradeEvent.Held:
+                        // we don't send anything for this event. A held leg of an advanced order, such as the stop leg of an oco,
+                        // gets no new event until it is released, but it can be canceled or expire before
                         _duplicationExecutionOrderIdByBrokerageOrderId.TryAdd(obj.Order.OrderId, []);
                         return;
                     case TradeEvent.Rejected:
