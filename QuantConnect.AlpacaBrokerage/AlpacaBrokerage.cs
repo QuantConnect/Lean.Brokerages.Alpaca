@@ -24,6 +24,7 @@ using QuantConnect.Interfaces;
 using QuantConnect.Lean.Engine.Results;
 using QuantConnect.Securities;
 using QuantConnect.Orders.Fees;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using AlpacaMarket = Alpaca.Markets;
 using Newtonsoft.Json.Linq;
@@ -101,8 +102,9 @@ namespace QuantConnect.Brokerages.Alpaca
 
         /// <summary>
         /// Maps each brokerage order ID to a set of execution IDs, used to detect and skip duplicate trade updates.
+        /// Concurrent because Lean can place independent contingent orders at the same time.
         /// </summary>
-        internal readonly Dictionary<Guid, HashSet<Guid>> _duplicationExecutionOrderIdByBrokerageOrderId = [];
+        internal readonly ConcurrentDictionary<Guid, HashSet<Guid>> _duplicationExecutionOrderIdByBrokerageOrderId = new();
 
         /// <summary>
         /// Tracks unsupported TimeInForce values detected during order conversion.
@@ -819,9 +821,9 @@ namespace QuantConnect.Brokerages.Alpaca
                     foreach (var (leanOrder, brokerageOrder) in brokerageOrders)
                     {
                         leanOrder.BrokerId.Add(brokerageOrder.OrderId.ToString());
-                        if (leanOrder.IsWaitingForTrigger())
+                        if (leanOrder != baseLeanOrder)
                         {
-                            // held orders do not get a new event until they are triggered, but they can be canceled before
+                            // held orders do not get a new event until they are released, but they can be canceled or expire before
                             _duplicationExecutionOrderIdByBrokerageOrderId.TryAdd(brokerageOrder.OrderId, []);
                         }
                     }
@@ -921,7 +923,7 @@ namespace QuantConnect.Brokerages.Alpaca
                     case TradeEvent.Canceled:
                     case TradeEvent.Replaced:
                     case TradeEvent.Expired:
-                        if (_duplicationExecutionOrderIdByBrokerageOrderId.Remove(obj.Order.OrderId))
+                        if (_duplicationExecutionOrderIdByBrokerageOrderId.TryRemove(obj.Order.OrderId, out _))
                         {
                             if (newLeanOrderStatus == Orders.OrderStatus.UpdateSubmitted)
                             {
@@ -948,7 +950,7 @@ namespace QuantConnect.Brokerages.Alpaca
                         }
                         return;
                     case TradeEvent.Fill:
-                        if (_duplicationExecutionOrderIdByBrokerageOrderId.Remove(obj.Order.OrderId))
+                        if (_duplicationExecutionOrderIdByBrokerageOrderId.TryRemove(obj.Order.OrderId, out _))
                         {
                             break;
                         }
