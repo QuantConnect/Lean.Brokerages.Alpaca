@@ -85,6 +85,8 @@ namespace QuantConnect.Brokerages.Alpaca
         /// <summary>
         /// Copies the values to the order that replaced this one, since its fill updates come under the new id. The replaced order keeps
         /// its own values, so a fill update of it that Alpaca sends again brings nothing new. A multi-leg order is replaced leg by leg.
+        /// The replacing order keeps the larger of the two quantities: an older one of its own came before the replaced order's last
+        /// fill, and a newer one already covers the fills of the replaced order.
         /// </summary>
         /// <param name="brokerageOrder">The replaced Alpaca order.</param>
         public void Replace(IOrder brokerageOrder)
@@ -109,7 +111,7 @@ namespace QuantConnect.Brokerages.Alpaca
         {
             if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled))
             {
-                _filledByBrokerageOrderId.TryAdd(replacedByBrokerageOrderId, filled);
+                _filledByBrokerageOrderId.AddOrUpdate(replacedByBrokerageOrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
             }
         }
 
