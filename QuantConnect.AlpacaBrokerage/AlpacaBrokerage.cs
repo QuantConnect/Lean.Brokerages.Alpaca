@@ -746,7 +746,7 @@ namespace QuantConnect.Brokerages.Alpaca
                 ExecuteWhenReconnectedAndStreamLocked(nameof(PlaceOrder), () =>
                 {
                     var entry = contingentOrders.SingleOrDefault(order => order.GetContingencyLink(ContingencyRole.Parent) != null);
-                    var exits = contingentOrders.Where(order => order != entry).ToList();
+                    var exits = contingentOrders.Where(order => order.Id != entry?.Id).ToList();
                     var takeProfit = exits.SingleOrDefault(order => order.Type == Orders.OrderType.Limit) as Orders.LimitOrder;
                     var stopLoss = exits.SingleOrDefault(order => order.Type == Orders.OrderType.StopMarket || order.Type == Orders.OrderType.StopLimit);
                     if (takeProfit == null && stopLoss == null || exits.Count != (takeProfit == null ? 0 : 1) + (stopLoss == null ? 0 : 1)
@@ -804,7 +804,7 @@ namespace QuantConnect.Brokerages.Alpaca
                     // the base order is the response itself, the rest come as its legs
                     var brokerageOrders = new List<(Order LeanOrder, IOrder BrokerageOrder)> { (baseLeanOrder, (IOrder)response) };
                     var legs = response.Legs ?? [];
-                    foreach (var exit in exits.Where(order => order != baseLeanOrder))
+                    foreach (var exit in exits.Where(order => order.Id != baseLeanOrder.Id))
                     {
                         var leg = legs.FirstOrDefault(x => exit.Type == Orders.OrderType.Limit
                             ? x.OrderType == AlpacaMarket.OrderType.Limit
@@ -821,7 +821,7 @@ namespace QuantConnect.Brokerages.Alpaca
                     foreach (var (leanOrder, brokerageOrder) in brokerageOrders)
                     {
                         leanOrder.BrokerId.Add(brokerageOrder.OrderId.ToString());
-                        if (leanOrder != baseLeanOrder)
+                        if (leanOrder.Id != baseLeanOrder.Id)
                         {
                             // held orders do not get a new event until they are released, but they can be canceled or expire before
                             _duplicationExecutionOrderIdByBrokerageOrderId.TryAdd(brokerageOrder.OrderId, []);
