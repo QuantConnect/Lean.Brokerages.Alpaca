@@ -481,8 +481,10 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             }
         }
 
-        [Test, Explicit("Places a crypto limit order on the paper account that fills in parts, replaces it and delivers its trade updates a second time.")]
-        public void UpdateOrderWhenReplacedOrderIsReplayedReportsItsFillOnce()
+        [TestCase(OrderDirection.Buy)]
+        [TestCase(OrderDirection.Sell)]
+        [Explicit("Places a crypto limit order on the paper account that fills in parts, replaces it and delivers its trade updates a second time.")]
+        public void UpdateOrderWhenReplacedOrderIsReplayedReportsItsFillOnce(OrderDirection direction)
         {
             // Arrange
             var (apiKey, apiKeySecret, isPaperTrading, accessToken) = AlpacaBrokerageTestHelpers.GetConfigParameters();
@@ -501,13 +503,20 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             // The paper account fills a crypto order level by level of its order book. A small market order shows the price of
             // the first level, and a limit order at that price for more than the level holds fills in part and waits.
             var symbol = Symbol.Create("SOLUSD", SecurityType.Crypto, Market.USA);
-            var firstLevelOrder = PlaceOrderWaitForStatus(new MarketOrder(symbol, 1, DateTime.UtcNow));
-            var firstLevelPrice = OrderProvider.GetOrderTicket(firstLevelOrder.Id).AverageFillPrice;
-            var order = PlaceOrderWaitForStatus(new LimitOrder(symbol, 60, firstLevelPrice, DateTime.UtcNow), OrderStatus.PartiallyFilled);
+            var sign = direction == OrderDirection.Buy ? 1 : -1;
+            if (direction == OrderDirection.Sell)
+            {
+                // Alpaca takes its fee out of the coins of a buy, so the position is a little above what the test sells.
+                PlaceOrderWaitForStatus(new MarketOrder(symbol, 62, DateTime.UtcNow));
+            }
+            var firstLevelOrder = PlaceOrderWaitForStatus(new MarketOrder(symbol, sign * 1, DateTime.UtcNow));
+            var firstLevelPrice = OrderProvider.GetOrderTicket(firstLevelOrder.Id).OrderEvents.Last().FillPrice;
+            var order = PlaceOrderWaitForStatus(new LimitOrder(symbol, sign * 60, firstLevelPrice, DateTime.UtcNow), OrderStatus.PartiallyFilled);
             var replacedBrokerageOrderId = new Guid(order.BrokerId[0]);
 
-            // Half of the price keeps the replacing order open.
-            order.ApplyUpdateOrderRequest(new UpdateOrderRequest(DateTime.UtcNow, order.Id, new UpdateOrderFields { LimitPrice = Math.Round(firstLevelPrice / 2, 2) }));
+            // A limit far from the market keeps the replacing order open.
+            var farLimitPrice = direction == OrderDirection.Buy ? firstLevelPrice / 2 : firstLevelPrice * 2;
+            order.ApplyUpdateOrderRequest(new UpdateOrderRequest(DateTime.UtcNow, order.Id, new UpdateOrderFields { LimitPrice = Math.Round(farLimitPrice, 2) }));
             Assert.That(Brokerage.UpdateOrder(order), Is.True, "Alpaca refused the update, the order may have filled first");
             // the second stream can lag behind the brokerage's, the replay needs both updates of the replaced order
             WaitForOrders(() => order.Status == OrderStatus.UpdateSubmitted
@@ -1294,13 +1303,15 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(fills[^1].Status, Is.EqualTo(OrderStatus.Filled));
         }
 
-        [Test]
-        public void HandleTradeUpdateWhenReplacingOrderIsSeenBeforeLastFillOfReplacedOrderReportsOnlyNewQuantity()
+        [TestCase(OrderSide.Buy)]
+        [TestCase(OrderSide.Sell)]
+        public void HandleTradeUpdateWhenReplacingOrderIsSeenBeforeLastFillOfReplacedOrderReportsOnlyNewQuantity(OrderSide orderSide)
         {
             // A fills 1 of 3; B, which replaces A, is read with that fill before A fills another one and is replaced
             var orderId = Guid.NewGuid();
             var replacedByOrderId = Guid.NewGuid();
-            var order = new LimitOrder(Symbols.AAPL, 3m, 1m, default);
+            var sign = orderSide == OrderSide.Buy ? 1m : -1m;
+            var order = new LimitOrder(Symbols.AAPL, sign * 3m, 1m, default);
             order.BrokerId.Add(orderId.ToString());
             order.BrokerId.Add(replacedByOrderId.ToString());
             OrderProvider.Add(order);
@@ -1314,13 +1325,13 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Brokerage.OrdersStatusChanged += OnOrdersStatusChanged;
             try
             {
-                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.New, Guid.NewGuid(), CreateLimitOrder(orderId, 0m)));
-                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 1m)));
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.New, Guid.NewGuid(), CreateLimitOrder(orderId, 0m, orderSide)));
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 1m, orderSide)));
                 // reading B, as for an order replaced outside Lean, keeps its filled quantity
-                Assert.That(AlpacaBrokerage.TryConvertToLeanOrders(CreateLimitOrder(replacedByOrderId, 1m), out _), Is.True);
-                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m)));
-                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Replaced, Guid.NewGuid(), CreateLimitOrder(orderId, 2m) with { ReplacedByOrderId = replacedByOrderId }));
-                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Fill, Guid.NewGuid(), CreateLimitOrder(replacedByOrderId, 3m)));
+                Assert.That(AlpacaBrokerage.TryConvertToLeanOrders(CreateLimitOrder(replacedByOrderId, 1m, orderSide), out _), Is.True);
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide)));
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Replaced, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide) with { ReplacedByOrderId = replacedByOrderId }));
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Fill, Guid.NewGuid(), CreateLimitOrder(replacedByOrderId, 3m, orderSide)));
             }
             finally
             {
@@ -1328,7 +1339,7 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             }
 
             var fills = orderEvents.Where(orderEvent => orderEvent.FillQuantity != 0).ToList();
-            Assert.That(fills.Select(orderEvent => orderEvent.FillQuantity), Is.EqualTo(new[] { 1m, 1m, 1m }));
+            Assert.That(fills.Select(orderEvent => orderEvent.FillQuantity), Is.EqualTo(new[] { sign, sign, sign }));
         }
 
         [Test]
@@ -1673,9 +1684,9 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         /// <summary>
         /// A limit order for 3 AAPL as Alpaca reports it back, with the quantity it already filled.
         /// </summary>
-        private static TestOrder CreateLimitOrder(Guid orderId, decimal filledQuantity)
+        private static TestOrder CreateLimitOrder(Guid orderId, decimal filledQuantity, OrderSide orderSide = OrderSide.Buy)
         {
-            return new TestOrder(orderId, filledQuantity, OrderSide.Buy)
+            return new TestOrder(orderId, filledQuantity, orderSide)
             {
                 Quantity = 3m,
                 OrderType = OrderType.Limit,

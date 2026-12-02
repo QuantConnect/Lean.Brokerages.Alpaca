@@ -38,8 +38,7 @@ namespace QuantConnect.Brokerages.Alpaca
         {
             if (brokerageOrder.FilledQuantity > 0 && brokerageOrder.FilledQuantity != brokerageOrder.Quantity)
             {
-                var filled = GetFilled(brokerageOrder);
-                _filledByBrokerageOrderId.AddOrUpdate(brokerageOrder.OrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
+                KeepNewerFilledTotal(brokerageOrder.OrderId, GetFilled(brokerageOrder));
                 return Orders.OrderStatus.PartiallyFilled;
             }
 
@@ -111,8 +110,17 @@ namespace QuantConnect.Brokerages.Alpaca
         {
             if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled))
             {
-                _filledByBrokerageOrderId.AddOrUpdate(replacedByBrokerageOrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
+                KeepNewerFilledTotal(replacedByBrokerageOrderId, filled);
             }
+        }
+
+        /// <summary>
+        /// Keeps the values for the order, unless it already has a larger filled quantity. The totals Alpaca reports only grow,
+        /// so the larger one is the newer one.
+        /// </summary>
+        private void KeepNewerFilledTotal(Guid brokerageOrderId, (decimal Quantity, decimal AveragePrice) filled)
+        {
+            _filledByBrokerageOrderId.AddOrUpdate(brokerageOrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
         }
 
         private static (decimal Quantity, decimal AveragePrice) GetFilled(IOrder brokerageOrder)
