@@ -107,6 +107,12 @@ namespace QuantConnect.Brokerages.Alpaca
         internal readonly ConcurrentDictionary<Guid, HashSet<Guid>> _duplicationExecutionOrderIdByBrokerageOrderId = new();
 
         /// <summary>
+        /// The Alpaca ids of the orders Alpaca replaced. Alpaca can deliver their trade updates again after the replace,
+        /// and a replayed update would book their fills a second time, as the replacing order already carries them on.
+        /// </summary>
+        private readonly ConcurrentDictionary<Guid, byte> _replacedBrokerageOrderIds = new();
+
+        /// <summary>
         /// Tracks unsupported TimeInForce values detected during order conversion.
         /// This allows the system to issue a warning for each unsupported TIF only once,
         /// preventing duplicate messages when processing multiple orders.
@@ -850,6 +856,11 @@ namespace QuantConnect.Brokerages.Alpaca
                 // TODO: Revert to Log.Debug when issue #28 is resolved
                 Log.Trace($"{nameof(AlpacaBrokerage)}.{nameof(HandleTradeUpdate)}: {obj}");
 
+                if (_replacedBrokerageOrderIds.ContainsKey(obj.Order.OrderId))
+                {
+                    return;
+                }
+
                 var brokerageOrderId = obj.Order.OrderId.ToString();
                 var newLeanOrderStatus = GetOrderStatus(obj.Event);
                 var leanOrders = default(List<Order>);
@@ -939,6 +950,7 @@ namespace QuantConnect.Brokerages.Alpaca
                                 }
                                 _duplicationExecutionOrderIdByBrokerageOrderId[replacedBrokerageOrderId] = [];
                                 _cumulativeFilledQuantities.Replace(obj.Order);
+                                _replacedBrokerageOrderIds.TryAdd(obj.Order.OrderId, default);
                             }
 
                             if (!_tradeEventReason.TryGetValue(obj.Event, out var message))
