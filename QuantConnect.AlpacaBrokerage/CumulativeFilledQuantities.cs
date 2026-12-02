@@ -28,6 +28,7 @@ namespace QuantConnect.Brokerages.Alpaca
     internal class CumulativeFilledQuantities
     {
         private readonly ConcurrentDictionary<Guid, (decimal Quantity, decimal AveragePrice)> _filledByBrokerageOrderId = [];
+        private readonly ConcurrentDictionary<Guid, Guid> _replacedByBrokerageOrderId = [];
 
         /// <summary>
         /// Gets the Lean status of an open order read back at startup. A partly filled order also gets its filled quantity and price kept.
@@ -84,8 +85,8 @@ namespace QuantConnect.Brokerages.Alpaca
         /// <summary>
         /// Copies the values to the order that replaced this one, since its fill updates come under the new id. The replaced order keeps
         /// its own values, so a fill update of it that Alpaca sends again brings nothing new. A multi-leg order is replaced leg by leg.
-        /// The replacing order keeps the larger of the two quantities: an older one of its own came before the replaced order's last
-        /// fill, and a newer one already covers the fills of the replaced order.
+        /// The values are copied once: the replacing order may have been read with a total Lean did not book, and a replace Alpaca
+        /// sends again would undo what the replacing order booked since.
         /// </summary>
         /// <param name="brokerageOrder">The replaced Alpaca order.</param>
         public void Replace(IOrder brokerageOrder)
@@ -108,9 +109,10 @@ namespace QuantConnect.Brokerages.Alpaca
 
         private void Replace(Guid brokerageOrderId, Guid replacedByBrokerageOrderId)
         {
-            if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled))
+            if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled)
+                && _replacedByBrokerageOrderId.TryAdd(brokerageOrderId, replacedByBrokerageOrderId))
             {
-                KeepNewerFilledTotal(replacedByBrokerageOrderId, filled);
+                _filledByBrokerageOrderId[replacedByBrokerageOrderId] = filled;
             }
         }
 
