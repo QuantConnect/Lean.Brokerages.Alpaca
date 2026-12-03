@@ -54,7 +54,14 @@ namespace QuantConnect.Brokerages.Alpaca
         /// <returns>The quantity, zero when nothing new filled or the report is older than the stored one, and its price.</returns>
         public (decimal Quantity, decimal Price) GetFill(IOrder brokerageOrder, Orders.OrderStatus newLeanOrderStatus)
         {
-            _filledByBrokerageOrderId.TryGetValue(brokerageOrder.OrderId, out var previous);
+            // the order that replaced this one carries its fills, so an update Alpaca sends again for a replaced order books only what neither booked
+            var brokerageOrderId = brokerageOrder.OrderId;
+            while (_replacedByBrokerageOrderId.TryGetValue(brokerageOrderId, out var replacedByBrokerageOrderId))
+            {
+                brokerageOrderId = replacedByBrokerageOrderId;
+            }
+
+            _filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var previous);
             var (filledQuantity, averageFillPrice) = GetFilled(brokerageOrder);
             if (Math.Abs(filledQuantity) < Math.Abs(previous.Quantity))
             {
@@ -64,11 +71,11 @@ namespace QuantConnect.Brokerages.Alpaca
 
             if (newLeanOrderStatus.IsClosed())
             {
-                _filledByBrokerageOrderId.TryRemove(brokerageOrder.OrderId, out _);
+                _filledByBrokerageOrderId.TryRemove(brokerageOrderId, out _);
             }
             else
             {
-                _filledByBrokerageOrderId[brokerageOrder.OrderId] = (filledQuantity, averageFillPrice);
+                _filledByBrokerageOrderId[brokerageOrderId] = (filledQuantity, averageFillPrice);
             }
 
             var fillQuantity = filledQuantity - previous.Quantity;
@@ -83,10 +90,10 @@ namespace QuantConnect.Brokerages.Alpaca
         }
 
         /// <summary>
-        /// Copies the values to the order that replaced this one, since its fill updates come under the new id. The replaced order keeps
-        /// its own values, so a fill update of it that Alpaca sends again brings nothing new. A multi-leg order is replaced leg by leg.
-        /// The values are copied once: the replacing order may have been read with a total Lean did not book, and a replace Alpaca
-        /// sends again would undo what the replacing order booked since.
+        /// Copies the values to the order that replaced this one, since its fill updates come under the new id. A fill update of the
+        /// replaced order that Alpaca sends again is then measured against the replacing order, whose totals include the replaced
+        /// order's fills. A multi-leg order is replaced leg by leg. The values are copied once: the replacing order may have been read
+        /// with a total Lean did not book, and a replace Alpaca sends again would undo what the replacing order booked since.
         /// </summary>
         /// <param name="brokerageOrder">The replaced Alpaca order.</param>
         public void Replace(IOrder brokerageOrder)
@@ -109,8 +116,8 @@ namespace QuantConnect.Brokerages.Alpaca
 
         private void Replace(Guid brokerageOrderId, Guid replacedByBrokerageOrderId)
         {
-            if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled)
-                && _replacedByBrokerageOrderId.TryAdd(brokerageOrderId, replacedByBrokerageOrderId))
+            if (_replacedByBrokerageOrderId.TryAdd(brokerageOrderId, replacedByBrokerageOrderId)
+                && _filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled))
             {
                 _filledByBrokerageOrderId[replacedByBrokerageOrderId] = filled;
             }

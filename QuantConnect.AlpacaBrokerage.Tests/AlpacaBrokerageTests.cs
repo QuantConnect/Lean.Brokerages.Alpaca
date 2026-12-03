@@ -484,14 +484,11 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         [TestCase(OrderDirection.Buy)]
         [TestCase(OrderDirection.Sell)]
         [Explicit("Places a crypto limit order on the paper account that fills in parts, replaces it and delivers its trade updates a second time.")]
+        [PaperAccountOnly]
         public void UpdateOrderWhenReplacedOrderIsReplayedReportsItsFillOnce(OrderDirection direction)
         {
             // Arrange
-            var (apiKey, apiKeySecret, isPaperTrading, accessToken) = AlpacaBrokerageTestHelpers.GetConfigParameters();
-            if (!isPaperTrading)
-            {
-                Assert.Ignore("Places real orders: runs only on the paper account");
-            }
+            var (apiKey, apiKeySecret, _, accessToken) = AlpacaBrokerageTestHelpers.GetConfigParameters();
             // the same authentication as the brokerage
             AlpacaMarket.SecurityKey securityKey = string.IsNullOrEmpty(accessToken) ? new AlpacaMarket.SecretKey(apiKey, apiKeySecret) : new AlpacaMarket.OAuthKey(accessToken);
             using var streamingClient = AlpacaMarket.EnvironmentExtensions.GetAlpacaStreamingClient(AlpacaMarket.Environments.Paper, securityKey);
@@ -537,6 +534,29 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
 
             // Assert
             Assert.That(orderTicket.QuantityFilled, Is.EqualTo(filledQuantity), "the fill of the replaced order was booked a second time");
+        }
+
+        /// <summary>
+        /// Ignores the test when the configured account is not a paper account, before the shared setup cancels its orders and liquidates it.
+        /// </summary>
+        [AttributeUsage(AttributeTargets.Method)]
+        private sealed class PaperAccountOnlyAttribute : NUnitAttribute, NUnit.Framework.Interfaces.IWrapSetUpTearDown
+        {
+            public NUnit.Framework.Internal.Commands.TestCommand Wrap(NUnit.Framework.Internal.Commands.TestCommand command) => new PaperAccountOnlyCommand(command);
+
+            private sealed class PaperAccountOnlyCommand(NUnit.Framework.Internal.Commands.TestCommand innerCommand)
+                : NUnit.Framework.Internal.Commands.DelegatingTestCommand(innerCommand)
+            {
+                public override NUnit.Framework.Internal.TestResult Execute(NUnit.Framework.Internal.TestExecutionContext context)
+                {
+                    if (AlpacaBrokerageTestHelpers.GetConfigParameters(false).IsPapperTrading)
+                    {
+                        return innerCommand.Execute(context);
+                    }
+                    context.CurrentResult.SetResult(NUnit.Framework.Interfaces.ResultState.Ignored, "Places real orders: runs only on the paper account");
+                    return context.CurrentResult;
+                }
+            }
         }
 
         private static IEnumerable<TestCaseData> MarketOpenCloseOrderTypeParameters
@@ -1303,14 +1323,18 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(fills[^1].Status, Is.EqualTo(OrderStatus.Filled));
         }
 
-        [TestCase(OrderSide.Buy, true)]
-        [TestCase(OrderSide.Sell, true)]
-        [TestCase(OrderSide.Buy, false)]
-        [TestCase(OrderSide.Sell, false)]
-        public void HandleTradeUpdateWhenReplacingOrderIsReadBeforeReplacedReportsEachFillOnce(OrderSide orderSide, bool lastFillOfReplacedOrderIsSeen)
+        [TestCase(OrderSide.Buy, true, false)]
+        [TestCase(OrderSide.Sell, true, false)]
+        [TestCase(OrderSide.Buy, false, false)]
+        [TestCase(OrderSide.Sell, false, false)]
+        [TestCase(OrderSide.Buy, true, true)]
+        [TestCase(OrderSide.Sell, true, true)]
+        [TestCase(OrderSide.Buy, false, true)]
+        [TestCase(OrderSide.Sell, false, true)]
+        public void HandleTradeUpdateWhenReplacingOrderIsReadBeforeReplacedReportsEachFillOnce(OrderSide orderSide, bool lastFillOfReplacedOrderIsSeen, bool replacedOrderIsReplayed)
         {
             // A fills 1 of 3 and then 2; B, which replaces A, is read before A is replaced: with 1 when Lean sees A's second fill,
-            // with 2 when Lean misses it
+            // with 2 when Lean misses it. Alpaca may then send A's new and second fill again before B fills the last one.
             var orderId = Guid.NewGuid();
             var replacedByOrderId = Guid.NewGuid();
             var sign = orderSide == OrderSide.Buy ? 1m : -1m;
@@ -1337,6 +1361,11 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
                     AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide)));
                 }
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Replaced, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide) with { ReplacedByOrderId = replacedByOrderId }));
+                if (replacedOrderIsReplayed)
+                {
+                    AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.New, Guid.NewGuid(), CreateLimitOrder(orderId, 0m, orderSide)));
+                    AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide)));
+                }
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Fill, Guid.NewGuid(), CreateLimitOrder(replacedByOrderId, 3m, orderSide)));
             }
             finally
@@ -1344,8 +1373,9 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
                 Brokerage.OrdersStatusChanged -= OnOrdersStatusChanged;
             }
 
+            // a replayed fill Lean missed is booked once, under A or under B
             var fills = orderEvents.Where(orderEvent => orderEvent.FillQuantity != 0).ToList();
-            var expected = lastFillOfReplacedOrderIsSeen ? new[] { sign, sign, sign } : new[] { sign, 2 * sign };
+            var expected = lastFillOfReplacedOrderIsSeen || replacedOrderIsReplayed ? new[] { sign, sign, sign } : new[] { sign, 2 * sign };
             Assert.That(fills.Select(orderEvent => orderEvent.FillQuantity), Is.EqualTo(expected));
         }
 
