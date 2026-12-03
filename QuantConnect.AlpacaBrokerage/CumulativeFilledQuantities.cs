@@ -38,8 +38,7 @@ namespace QuantConnect.Brokerages.Alpaca
         {
             if (brokerageOrder.FilledQuantity > 0 && brokerageOrder.FilledQuantity != brokerageOrder.Quantity)
             {
-                var filled = GetFilled(brokerageOrder);
-                _filledByBrokerageOrderId.AddOrUpdate(brokerageOrder.OrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
+                KeepNewerFilledTotal(brokerageOrder.OrderId, GetFilled(brokerageOrder));
                 return Orders.OrderStatus.PartiallyFilled;
             }
 
@@ -83,7 +82,10 @@ namespace QuantConnect.Brokerages.Alpaca
         }
 
         /// <summary>
-        /// Moves the values to the order that replaced this one, since its fill updates come under the new id. A multi-leg order is replaced leg by leg.
+        /// Copies the values to the order that replaced this one, since its fill updates come under the new id. The replaced order keeps
+        /// its own values, so a fill update of it that Alpaca sends again brings nothing new. A multi-leg order is replaced leg by leg.
+        /// The replacing order keeps the larger of the two quantities: an older one of its own came before the replaced order's last
+        /// fill, and a newer one already covers the fills of the replaced order.
         /// </summary>
         /// <param name="brokerageOrder">The replaced Alpaca order.</param>
         public void Replace(IOrder brokerageOrder)
@@ -106,10 +108,19 @@ namespace QuantConnect.Brokerages.Alpaca
 
         private void Replace(Guid brokerageOrderId, Guid replacedByBrokerageOrderId)
         {
-            if (_filledByBrokerageOrderId.TryRemove(brokerageOrderId, out var filled))
+            if (_filledByBrokerageOrderId.TryGetValue(brokerageOrderId, out var filled))
             {
-                _filledByBrokerageOrderId[replacedByBrokerageOrderId] = filled;
+                KeepNewerFilledTotal(replacedByBrokerageOrderId, filled);
             }
+        }
+
+        /// <summary>
+        /// Keeps the values for the order, unless it already has a larger filled quantity. The totals Alpaca reports only grow,
+        /// so the larger one is the newer one.
+        /// </summary>
+        private void KeepNewerFilledTotal(Guid brokerageOrderId, (decimal Quantity, decimal AveragePrice) filled)
+        {
+            _filledByBrokerageOrderId.AddOrUpdate(brokerageOrderId, filled, (_, known) => Math.Abs(known.Quantity) > Math.Abs(filled.Quantity) ? known : filled);
         }
 
         private static (decimal Quantity, decimal AveragePrice) GetFilled(IOrder brokerageOrder)
