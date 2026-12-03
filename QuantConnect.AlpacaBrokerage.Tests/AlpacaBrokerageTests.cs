@@ -487,11 +487,7 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         public void UpdateOrderWhenReplacedOrderIsReplayedReportsItsFillOnce(OrderDirection direction)
         {
             // Arrange
-            var (apiKey, apiKeySecret, isPaperTrading, accessToken) = AlpacaBrokerageTestHelpers.GetConfigParameters();
-            if (!isPaperTrading)
-            {
-                Assert.Ignore("Places real orders: runs only on the paper account");
-            }
+            var (apiKey, apiKeySecret, _, accessToken) = AlpacaBrokerageTestHelpers.GetConfigParameters();
             // the same authentication as the brokerage
             AlpacaMarket.SecurityKey securityKey = string.IsNullOrEmpty(accessToken) ? new AlpacaMarket.SecretKey(apiKey, apiKeySecret) : new AlpacaMarket.OAuthKey(accessToken);
             using var streamingClient = AlpacaMarket.EnvironmentExtensions.GetAlpacaStreamingClient(AlpacaMarket.Environments.Paper, securityKey);
