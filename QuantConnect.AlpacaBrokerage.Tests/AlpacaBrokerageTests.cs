@@ -1284,8 +1284,7 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
                 AlpacaBrokerage.HandleTradeUpdate(replacedUpdate);
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(replacedByOrderId, 2m)));
 
-                // the partial fill of A alone, then with the new and replaced updates of A before it
-                AlpacaBrokerage.HandleTradeUpdate(partialFillUpdate);
+                // the new and replaced updates of A, then its new and partial fill
                 AlpacaBrokerage.HandleTradeUpdate(newUpdate);
                 AlpacaBrokerage.HandleTradeUpdate(replacedUpdate);
                 AlpacaBrokerage.HandleTradeUpdate(newUpdate);

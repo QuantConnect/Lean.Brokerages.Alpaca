@@ -957,9 +957,7 @@ namespace QuantConnect.Brokerages.Alpaca
                         return;
                     case TradeEvent.PartialFill:
                         // A multi-leg update has no execution id; a replayed one is caught below by the unchanged filled quantity of its legs.
-                        // An order without execution ids is done or replaced, so its update is a replayed one.
-                        if (!obj.ExecutionId.HasValue
-                            || (_duplicationExecutionOrderIdByBrokerageOrderId.TryGetValue(obj.Order.OrderId, out var executionIds) && executionIds.Add(obj.ExecutionId.Value)))
+                        if (!obj.ExecutionId.HasValue || _duplicationExecutionOrderIdByBrokerageOrderId[obj.Order.OrderId].Add(obj.ExecutionId.Value))
                         {
                             break;
                         }
