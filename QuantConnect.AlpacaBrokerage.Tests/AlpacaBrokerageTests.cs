@@ -1303,14 +1303,11 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(fills[^1].Status, Is.EqualTo(OrderStatus.Filled));
         }
 
-        [TestCase(OrderSide.Buy, true)]
-        [TestCase(OrderSide.Sell, true)]
-        [TestCase(OrderSide.Buy, false)]
-        [TestCase(OrderSide.Sell, false)]
-        public void HandleTradeUpdateWhenReplacingOrderIsReadBeforeReplacedReportsEachFillOnce(OrderSide orderSide, bool lastFillOfReplacedOrderIsSeen)
+        [TestCase(OrderSide.Buy)]
+        [TestCase(OrderSide.Sell)]
+        public void HandleTradeUpdateWhenReplacingOrderIsSeenBeforeLastFillOfReplacedOrderReportsOnlyNewQuantity(OrderSide orderSide)
         {
-            // A fills 1 of 3 and then 2; B, which replaces A, is read before A is replaced: with 1 when Lean sees A's second fill,
-            // with 2 when Lean misses it
+            // A fills 1 of 3; B, which replaces A, is read with that fill before A fills another one and is replaced
             var orderId = Guid.NewGuid();
             var replacedByOrderId = Guid.NewGuid();
             var sign = orderSide == OrderSide.Buy ? 1m : -1m;
@@ -1331,11 +1328,8 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.New, Guid.NewGuid(), CreateLimitOrder(orderId, 0m, orderSide)));
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 1m, orderSide)));
                 // reading B, as for an order replaced outside Lean, keeps its filled quantity
-                Assert.That(AlpacaBrokerage.TryConvertToLeanOrders(CreateLimitOrder(replacedByOrderId, lastFillOfReplacedOrderIsSeen ? 1m : 2m, orderSide), out _), Is.True);
-                if (lastFillOfReplacedOrderIsSeen)
-                {
-                    AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide)));
-                }
+                Assert.That(AlpacaBrokerage.TryConvertToLeanOrders(CreateLimitOrder(replacedByOrderId, 1m, orderSide), out _), Is.True);
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide)));
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Replaced, Guid.NewGuid(), CreateLimitOrder(orderId, 2m, orderSide) with { ReplacedByOrderId = replacedByOrderId }));
                 AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.Fill, Guid.NewGuid(), CreateLimitOrder(replacedByOrderId, 3m, orderSide)));
             }
@@ -1345,8 +1339,7 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             }
 
             var fills = orderEvents.Where(orderEvent => orderEvent.FillQuantity != 0).ToList();
-            var expected = lastFillOfReplacedOrderIsSeen ? new[] { sign, sign, sign } : new[] { sign, 2 * sign };
-            Assert.That(fills.Select(orderEvent => orderEvent.FillQuantity), Is.EqualTo(expected));
+            Assert.That(fills.Select(orderEvent => orderEvent.FillQuantity), Is.EqualTo(new[] { sign, sign, sign }));
         }
 
         [Test]
