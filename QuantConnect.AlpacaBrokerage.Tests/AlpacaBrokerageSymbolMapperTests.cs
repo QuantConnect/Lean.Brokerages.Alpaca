@@ -97,6 +97,7 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         // for the equity itself and for the option root alike.
         [TestCase("GOOCV", "GOOG", "GOOG260608C00005000", Description = "GOOCV was renamed to GOOG on 2014/04/02")]
         [TestCase("GOOG", "GOOGL", "GOOGL260608C00005000", Description = "GOOG was renamed to GOOGL on 2014/04/02")]
+        [TestCase("NB", "BAC", "BAC260608C00005000", Description = "BAC was first listed as NB")]
         public void ReturnsCurrentTickerAfterEquityTickerChange(string permtick, string currentTicker, string expectedOptionSymbol)
         {
             TestGlobals.Initialize();
@@ -111,6 +112,31 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(_symbolMapper.GetBrokerageSymbol(current), Is.EqualTo(currentTicker));
 
             var option = Symbol.CreateOption(historical, Market.USA, OptionStyle.American, OptionRight.Call, 5m, new DateTime(2026, 6, 8));
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo(expectedOptionSymbol));
+        }
+
+        // An unmapped SID has no history to resolve a rename from: map files would resolve GOOG to the company that first used it, today's GOOGL
+        [Test]
+        public void KeepsTheTickerOfAnUnmappedEquity()
+        {
+            TestGlobals.Initialize();
+
+            var option = Symbol.CreateOption("GOOG", Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19), mapSymbol: false);
+
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option.Underlying), Is.EqualTo("GOOG"));
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo("GOOG270319C00290000"));
+        }
+
+        // An option created with a root of its own (an adjusted contract) trades under it, which names another contract than the standard root
+        [TestCase("SQQQ", "SQQQ2", "SQQQ2270115C00018000")]
+        [TestCase("GOOGL", "GOOGL1", "GOOGL1270115C00018000")]
+        public void KeepsTheOptionsOwnRoot(string underlyingTicker, string root, string expectedOptionSymbol)
+        {
+            TestGlobals.Initialize();
+
+            var underlying = Symbol.Create(underlyingTicker, SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, root, Market.USA, OptionStyle.American, OptionRight.Call, 18m, new DateTime(2027, 1, 15));
+
             Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo(expectedOptionSymbol));
         }
 

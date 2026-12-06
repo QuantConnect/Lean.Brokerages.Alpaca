@@ -129,9 +129,7 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
     /// <inheritdoc cref="ISymbolMapper.GetBrokerageSymbol(Symbol)"/>
     public string GetBrokerageSymbol(Symbol symbol) => symbol.SecurityType switch
     {
-        // Equity tickers change over the life of a SID (e.g. GOOCV -> GOOG). Resolve the
-        // ticker that is current today, since Symbol.Value can still carry the old one.
-        SecurityType.Equity => SecurityIdentifier.Ticker(symbol, DateTime.UtcNow),
+        SecurityType.Equity => GetCurrentTicker(symbol),
         SecurityType.Option or SecurityType.IndexOption => GenerateBrokerageOptionSymbol(symbol),
         SecurityType.Crypto => _brokerageSymbolByLeanSymbol.TryGetValue(symbol.Value, out var cryptoSymbol)
         ? cryptoSymbol 
@@ -236,9 +234,33 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
             throw new ArgumentException("The provided symbol must be of type Option or IndexOption.", nameof(symbol));
         }
 
-        // An index option can trade under a root of its own (SPXW on SPX), which the option ticker carries and the index does not.
-        var root = symbol.SecurityType == SecurityType.IndexOption ? symbol.ID.Symbol : SecurityIdentifier.Ticker(symbol.Underlying, DateTime.UtcNow);
+        // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries and the underlying does not.
+        // A standard equity option trades under its underlying's current ticker.
+        var root = symbol.ID.Symbol;
+        if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol)
+        {
+            root = GetCurrentTicker(symbol.Underlying);
+        }
 
         return SymbolRepresentation.GenerateOptionTickerOSICompact(root, symbol.ID.OptionRight, symbol.ID.StrikePrice, symbol.ID.Date);
+    }
+
+    /// <summary>
+    /// Gets the ticker an equity trades under today.
+    /// </summary>
+    /// <param name="equity">The equity symbol.</param>
+    /// <returns>The equity's current ticker.</returns>
+    private static string GetCurrentTicker(Symbol equity)
+    {
+        // A SID created unmapped (mapSymbol: false) has the default date, from which map files resolve whichever company
+        // first used its ticker (an unmapped GOOG to GOOGL): it keeps the ticker it was created with
+        if (equity.ID.Date == SecurityIdentifier.DefaultDate)
+        {
+            return equity.Value;
+        }
+
+        // Equity tickers change over the life of a SID (e.g. GOOCV -> GOOG). Resolve the
+        // ticker that is current today, since Symbol.Value can still carry the old one.
+        return SecurityIdentifier.Ticker(equity, DateTime.UtcNow);
     }
 }
