@@ -140,6 +140,20 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo(expectedOptionSymbol));
         }
 
+        // The live option chain creates a contract with its underlying's ticker of that day as root: WM, first listed as UW,
+        // had contracts created as WMI, which follow the later rename to WM
+        [Test]
+        public void ReturnsCurrentTickerForAnOptionCreatedWithALaterTickerOfItsUnderlying()
+        {
+            TestGlobals.Initialize();
+
+            var underlying = Symbol.Create("WM", SecurityType.Equity, Market.USA);
+            var option = Symbol.CreateOption(underlying, "WMI", Market.USA, OptionStyle.American, OptionRight.Call, 50m, new DateTime(2027, 1, 15));
+            option = option.UpdateMappedSymbol("WM");
+
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo("WM270115C00050000"));
+        }
+
         [TestCase("USDC/USD", "USDCUSD")]
         public void RegistersSymbolPropertiesForCryptoPairMissingFromDatabase(string brokerageSymbol, string leanTicker)
         {

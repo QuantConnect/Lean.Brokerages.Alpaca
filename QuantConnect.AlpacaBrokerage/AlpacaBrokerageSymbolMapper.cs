@@ -16,6 +16,9 @@
 using System;
 using System.Linq;
 using Alpaca.Markets;
+using QuantConnect.Util;
+using QuantConnect.Data.Auxiliary;
+using QuantConnect.Interfaces;
 using QuantConnect.Securities;
 using System.Collections.Generic;
 using QuantConnect.Securities.IndexOption;
@@ -235,11 +238,14 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
         }
 
         // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries and the underlying does not.
-        // A standard equity option trades under its underlying's current ticker.
+        // A standard equity option trades under its underlying's current ticker. Its root is a ticker the underlying traded under,
+        // its first one or the one of the day it was created (GOOG, first listed as GOOCV), which an adjusted root never is.
         var root = symbol.ID.Symbol;
-        if (symbol.SecurityType == SecurityType.Option && root == symbol.Underlying.ID.Symbol)
+        var underlying = symbol.Underlying;
+        if (symbol.SecurityType == SecurityType.Option && (root == underlying.ID.Symbol
+            || Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlying)).ResolveMapFile(underlying).Any(row => row.MappedSymbol == root)))
         {
-            root = GetCurrentTicker(symbol.Underlying);
+            root = GetCurrentTicker(underlying);
         }
 
         return SymbolRepresentation.GenerateOptionTickerOSICompact(root, symbol.ID.OptionRight, symbol.ID.StrikePrice, symbol.ID.Date);
