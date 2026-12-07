@@ -15,6 +15,7 @@
 
 using System;
 using NodaTime;
+using System.Linq;
 using Alpaca.Markets;
 using QuantConnect.Logging;
 using QuantConnect.Securities;
@@ -61,6 +62,19 @@ public partial class AlpacaBrokerage
             _dataSubscriptionByLeanSymbol[symbol] = new IAlpacaDataSubscription[] { tradeSubscription, quoteSubscription };
         }
         return true;
+    }
+
+    /// <summary>
+    /// Subscribes the symbols again after a reconnect, those that held a contract's route first:
+    /// a symbol refused for another one's contract must not take it over
+    /// </summary>
+    /// <param name="subscribedSymbols">The symbols of the subscription manager</param>
+    internal void Resubscribe(IEnumerable<Symbol> subscribedSymbols)
+    {
+        // Unsubscribe empties the routes before Subscribe enumerates the symbols again
+        var symbols = subscribedSymbols.OrderBy(symbol => !_dataSubscriptionByLeanSymbol.ContainsKey(symbol)).ToList();
+        Unsubscribe(symbols);
+        Subscribe(symbols);
     }
 
     /// <summary>

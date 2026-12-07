@@ -1311,10 +1311,7 @@ namespace QuantConnect.Brokerages.Alpaca
                             // if we are used as a brokerage ignore data queue handler updates
                             if (_subscriptionManager != null)
                             {
-                                // resubscribe
-                                var symbols = _subscriptionManager.GetSubscribedSymbols();
-                                Unsubscribe(symbols);
-                                Subscribe(symbols);
+                                Resubscribe(_subscriptionManager.GetSubscribedSymbols());
                             }
                             attempt = 0;
                             // let consumers know we are reconnected, avoid lean killing us

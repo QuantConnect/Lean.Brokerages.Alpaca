@@ -73,6 +73,36 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             }
         }
 
+        [Test]
+        public void ResubscribingKeepsTheQuotesOfTheSymbolThatHeldTheContract()
+        {
+            var brokerage = (AlpacaBrokerage)Brokerage;
+            var expiry = new DateTime(2027, 3, 19);
+            var mapped = Symbol.CreateOption(Symbol.Create("GOOG", SecurityType.Equity, Market.USA), Market.USA, OptionStyle.American, OptionRight.Call, 290m, expiry);
+            var unmappedGOOG = new Symbol(SecurityIdentifier.GenerateEquity("GOOG", Market.USA, mapSymbol: false), "GOOG");
+            var unmapped = Symbol.CreateOption(unmappedGOOG, Market.USA, OptionStyle.American, OptionRight.Call, 290m, expiry);
+            var mappedConfig = new SubscriptionDataConfig(GetSubscriptionDataConfig<Tick>(mapped, Resolution.Tick), tickType: TickType.Quote);
+            var unmappedConfig = new SubscriptionDataConfig(GetSubscriptionDataConfig<Tick>(unmapped, Resolution.Tick), tickType: TickType.Quote);
+
+            var mappedData = brokerage.Subscribe(mappedConfig, (_, _) => { });
+            try
+            {
+                brokerage.Subscribe(unmappedConfig, (_, _) => { });
+                // a reconnect resubscribes the subscription manager's symbols, in no set order
+                brokerage.Resubscribe(new[] { unmapped, mapped });
+                brokerage.Unsubscribe(unmappedConfig);
+                AlpacaBrokerage.HandleQuoteReceived(new TestQuote("GOOG270319C00290000"));
+
+                Assert.IsTrue(mappedData.MoveNext());
+                Assert.IsNotNull(mappedData.Current, "the mapped subscription lost its quotes");
+                Assert.AreEqual(mapped, mappedData.Current.Symbol);
+            }
+            finally
+            {
+                brokerage.Unsubscribe(mappedConfig);
+            }
+        }
+
         [Test, TestCaseSource(nameof(TestParameters))]
         public void StreamsData(Symbol symbol, Resolution resolution, bool throwsException)
         {
