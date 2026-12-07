@@ -38,6 +38,12 @@ public partial class AlpacaBrokerage
         foreach (var symbol in symbols)
         {
             var brokerageSymbol = _symbolMapper.GetBrokerageSymbol(symbol);
+            // Another symbol of the same contract (an unmapped GOOG beside the mapped one) would take over its quotes, then end them on unsubscribe
+            if (_dataSubscriptionByBrokerageSymbol.TryGetValue(brokerageSymbol, out var subscribed) && subscribed.Symbol != symbol)
+            {
+                OnMessage(new BrokerageMessageEvent(BrokerageMessageType.Warning, -1, $"{symbol} was not subscribed: {subscribed.Symbol} already receives the data of '{brokerageSymbol}'."));
+                continue;
+            }
 
             var exchangeTimeZone = MarketHoursDatabase.FromDataFolder().GetExchangeHours(symbol.ID.Market, symbol, symbol.SecurityType).TimeZone;
             _dataSubscriptionByBrokerageSymbol[brokerageSymbol] = new() { Symbol = symbol, ExchangeTimeZone = exchangeTimeZone };
@@ -134,7 +140,7 @@ public partial class AlpacaBrokerage
         }
     }
 
-    private void HandleQuoteReceived(IQuote obj)
+    internal void HandleQuoteReceived(IQuote obj)
     {
         if (Log.DebuggingEnabled)
         {

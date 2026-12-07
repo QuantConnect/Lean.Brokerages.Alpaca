@@ -724,6 +724,53 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         }
 
         [Test]
+        public void HandleTradeUpdateMatchesComboLegsByTheirContracts()
+        {
+            var orderId = Guid.NewGuid();
+            var expiry = new DateTime(2027, 3, 19);
+            // the contract of an unmapped GOOG's leg reads back as the mapped GOOG's option, another SID
+            var unmappedGOOG = new Symbol(SecurityIdentifier.GenerateEquity("GOOG", Market.USA, mapSymbol: false), "GOOG");
+            var unmappedLeg = Symbol.CreateOption(unmappedGOOG, Market.USA, OptionStyle.American, OptionRight.Call, 290m, expiry);
+            var mappedLeg = Symbol.CreateOption(Symbol.Create("GOOG", SecurityType.Equity, Market.USA), Market.USA, OptionStyle.American, OptionRight.Call, 300m, expiry);
+            var groupOrderManager = new GroupOrderManager(2, 2);
+            var orders = new[] { new ComboMarketOrder(unmappedLeg, 2, DateTime.UtcNow, groupOrderManager), new ComboMarketOrder(mappedLeg, -2, DateTime.UtcNow, groupOrderManager) };
+            foreach (var order in orders)
+            {
+                order.BrokerId.Add(orderId.ToString());
+                OrderProvider.Add(order);
+                groupOrderManager.OrderIds.Add(order.Id);
+            }
+
+            var orderEvents = new List<OrderEvent>();
+            void OnOrdersStatusChanged(object _, List<OrderEvent> events) => orderEvents.AddRange(events);
+            Brokerage.OrdersStatusChanged += OnOrdersStatusChanged;
+            try
+            {
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.New, null, new TestOrder(orderId) { OrderClass = OrderClass.MultiLegOptions }));
+                AlpacaBrokerage.HandleTradeUpdate(new TestTradeUpdate(TradeEvent.PartialFill, null, new TestOrder(orderId, 1)
+                {
+                    OrderClass = OrderClass.MultiLegOptions,
+                    Quantity = 2,
+                    Legs =
+                    [
+                        new TestOrder(Guid.NewGuid(), 1, OrderSide.Buy, AssetClass.UsOption) { Symbol = "GOOG270319C00290000", Quantity = 2, AverageFillPrice = 10m },
+                        new TestOrder(Guid.NewGuid(), 1, OrderSide.Sell, AssetClass.UsOption) { Symbol = "GOOG270319C00300000", Quantity = 2, AverageFillPrice = 8m }
+                    ]
+                }));
+            }
+            finally
+            {
+                Brokerage.OrdersStatusChanged -= OnOrdersStatusChanged;
+                AlpacaBrokerage._duplicationExecutionOrderIdByBrokerageOrderId.TryRemove(orderId, out _);
+            }
+
+            var fills = orderEvents.Where(orderEvent => orderEvent.Status == OrderStatus.PartiallyFilled).ToList();
+            Assert.AreEqual(2, fills.Count);
+            Assert.AreEqual(1, fills.Single(fill => fill.Symbol == unmappedLeg).FillQuantity);
+            Assert.AreEqual(-1, fills.Single(fill => fill.Symbol == mappedLeg).FillQuantity);
+        }
+
+        [Test]
         public void HandleTradeUpdateHandleExpiredOrder()
         {
             // pending_new -> new -> expired

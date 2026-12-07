@@ -972,13 +972,16 @@ namespace QuantConnect.Brokerages.Alpaca
                         return;
                 }
 
-                // A multi-leg update carries the fills on its legs, a single order carries them on itself.
+                // A multi-leg update carries the fills on its legs, a single order carries them on itself. A leg is the Lean order
+                // submitted as its contract: the symbol read back from the contract can be another SID (a mapped one for an unmapped GOOG).
                 var isMultiLegOrder = obj.Order.OrderClass == OrderClass.MultiLegOptions;
                 IReadOnlyList<IOrder> legs = isMultiLegOrder ? obj.Order.Legs : [obj.Order];
                 var orderEvents = new List<OrderEvent>(legs.Count);
                 foreach (var leg in legs)
                 {
-                    var leanOrder = isMultiLegOrder ? leanOrders.Find(order => order.Symbol == _symbolMapper.GetLeanSymbol(leg.AssetClass, leg.Symbol)) : leanOrders[0];
+                    var leanOrder = isMultiLegOrder
+                        ? leanOrders.Find(order => _symbolMapper.GetBrokerageSymbol(order.Symbol) == leg.Symbol) ?? leanOrders.Find(order => order.Symbol == _symbolMapper.GetLeanSymbol(leg.AssetClass, leg.Symbol))
+                        : leanOrders[0];
                     if (leanOrder == null)
                     {
                         Log.Error($"{nameof(AlpacaBrokerage)}.{nameof(HandleTradeUpdate)}: no Lean order found for the leg '{leg.Symbol}' of the order {obj.Order.OrderId}");
