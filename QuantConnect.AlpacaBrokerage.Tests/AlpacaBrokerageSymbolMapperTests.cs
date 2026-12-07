@@ -127,6 +127,31 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo("GOOG270319C00290000"));
         }
 
+        // An unmapped SID keeps its own ticker, not a different alias its symbol was created with
+        [Test]
+        public void KeepsTheTickerOfAnUnmappedEquityCreatedWithAnAlias()
+        {
+            TestGlobals.Initialize();
+
+            var underlying = new Symbol(SecurityIdentifier.GenerateEquity("AAPL", Market.USA, mapSymbol: false), "MSFT");
+            var option = Symbol.CreateOption(underlying, Market.USA, OptionStyle.American, OptionRight.Call, 300m, new DateTime(2027, 3, 19));
+
+            Assert.That(_symbolMapper.GetBrokerageSymbol(underlying), Is.EqualTo("AAPL"));
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo("AAPL270319C00300000"));
+        }
+
+        // The map files of an unmapped GOOG are those of the company that first used it, today's GOOGL: a GOOGL root is still its own
+        [Test]
+        public void KeepsTheOwnRootOfAnOptionOnAnUnmappedEquity()
+        {
+            TestGlobals.Initialize();
+
+            var underlying = new Symbol(SecurityIdentifier.GenerateEquity("GOOG", Market.USA, mapSymbol: false), "GOOG");
+            var option = Symbol.CreateOption(underlying, "GOOGL", Market.USA, OptionStyle.American, OptionRight.Call, 290m, new DateTime(2027, 3, 19));
+
+            Assert.That(_symbolMapper.GetBrokerageSymbol(option), Is.EqualTo("GOOGL270319C00290000"));
+        }
+
         // An option created with a root of its own (an adjusted contract) trades under it, which names another contract than the standard root
         [TestCase("SQQQ", "SQQQ2", "SQQQ2270115C00018000")]
         [TestCase("GOOGL", "GOOGL1", "GOOGL1270115C00018000")]

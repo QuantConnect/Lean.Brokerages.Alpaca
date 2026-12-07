@@ -240,9 +240,10 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
         // An option can trade under a root of its own (SPXW on SPX, SQQQ2 on SQQQ), which the option ticker carries and the underlying does not.
         // A standard equity option trades under its underlying's current ticker. Its root is a ticker the underlying traded under,
         // its first one or the one of the day it was created (GOOG, first listed as GOOCV), which an adjusted root never is.
+        // An unmapped underlying has no ticker history of its own, so its option keeps its root.
         var root = symbol.ID.Symbol;
         var underlying = symbol.Underlying;
-        if (symbol.SecurityType == SecurityType.Option && (root == underlying.ID.Symbol
+        if (symbol.SecurityType == SecurityType.Option && underlying.ID.Date != SecurityIdentifier.DefaultDate && (root == underlying.ID.Symbol
             || Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(underlying)).ResolveMapFile(underlying).Any(row => row.MappedSymbol == root)))
         {
             root = GetCurrentTicker(underlying);
@@ -262,7 +263,7 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
         // first used its ticker (an unmapped GOOG to GOOGL): it keeps the ticker it was created with
         if (equity.ID.Date == SecurityIdentifier.DefaultDate)
         {
-            return equity.Value;
+            return equity.ID.Symbol;
         }
 
         // Equity tickers change over the life of a SID (e.g. GOOCV -> GOOG). Resolve the
