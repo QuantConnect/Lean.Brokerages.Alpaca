@@ -17,9 +17,11 @@ using Moq;
 using System;
 using Alpaca.Markets;
 using NUnit.Framework;
+using System.Threading;
 using QuantConnect.Util;
 using QuantConnect.Tests;
 using QuantConnect.Packets;
+using System.Net.WebSockets;
 using QuantConnect.Interfaces;
 using System.Collections.Generic;
 using QuantConnect.Securities;
@@ -78,6 +80,44 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.IsTrue(brokerage.IsConnected);
 
             brokerage.Disconnect();
+        }
+
+        [Test]
+        public void ConnectAndAuthenticateWhenHandshakeAnsweredWith429ThrowsWithHttpStatus()
+        {
+            // Arrange
+            var rateLimitValues = Mock.Of<IRateLimitValues>(x => x.Limit == 10 && x.Remaining == 0 && x.ResetTimeUtc == new DateTime(2026, 12, 17, 12, 55, 26));
+            var rateLimitException = new RateLimitExceededException(rateLimitValues, new WebSocketException("The server returned status code '429' when status code '101' was expected."));
+            var streamingClient = new Mock<IAlpacaStreamingClient>();
+            streamingClient.Setup(x => x.ConnectAndAuthenticateAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => streamingClient.Raise(x => x.OnError += null, rateLimitException))
+                .ReturnsAsync(AuthStatus.Unauthorized);
+
+            // Act
+            var exception = Assert.Throws<InvalidOperationException>(() => AlpacaBrokerage.ConnectAndAuthenticate(streamingClient.Object));
+
+            // Assert
+            Assert.That(exception.Message, Does.Contain("429").And.Not.Contain("Unauthorized"));
+            Assert.That(exception.InnerException, Is.SameAs(rateLimitException));
+        }
+
+        [Test, Explicit("Uses up the 10 order stream connections per minute that Alpaca allows from one address, then waits for the next minute")]
+        public void ConnectWhenHandshakeLimitIsReachedRetriesUntilConnected()
+        {
+            // Arrange
+            for (var i = 0; i < 10; i++)
+            {
+                using var webSocket = new ClientWebSocket();
+                webSocket.ConnectAsync(Environments.Paper.AlpacaStreamingApi, CancellationToken.None).SynchronouslyAwaitTask();
+            }
+
+            // Act
+            _alpacaBrokerage.Connect();
+
+            // Assert
+            Assert.That(_alpacaBrokerage.IsConnected, Is.True);
+
+            _alpacaBrokerage.Disconnect();
         }
 
         private static IEnumerable<Symbol> QuoteSymbolParameters
