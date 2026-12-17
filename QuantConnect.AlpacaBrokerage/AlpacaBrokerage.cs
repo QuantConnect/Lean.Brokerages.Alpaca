@@ -1264,12 +1264,21 @@ namespace QuantConnect.Brokerages.Alpaca
 
             var connectionError = default(Exception);
             var onError = new Action<Exception>(exception => connectionError = exception);
-            streamingClient.OnError += onError;
-            var authorizedStatus = streamingClient.ConnectAndAuthenticateAsync().SynchronouslyAwaitTaskResult();
-            streamingClient.OnError -= onError;
-            if (authorizedStatus != AuthStatus.Authorized)
+            if (streamingClient is IAlpacaStreamingClient)
             {
-                throw new InvalidOperationException($"Connect(): Failed to connect to {streamingClient.GetStreamingClientName()}. {connectionError?.Message ?? $"Status: {authorizedStatus}"}", connectionError);
+                streamingClient.OnError += onError;
+            }
+            try
+            {
+                var authorizedStatus = streamingClient.ConnectAndAuthenticateAsync().SynchronouslyAwaitTaskResult();
+                if (authorizedStatus != AuthStatus.Authorized)
+                {
+                    throw new InvalidOperationException($"Connect(): Failed to connect to {streamingClient.GetStreamingClientName()}. {connectionError?.Message ?? $"Status: {authorizedStatus}"}", connectionError);
+                }
+            }
+            finally
+            {
+                streamingClient.OnError -= onError;
             }
         }
 

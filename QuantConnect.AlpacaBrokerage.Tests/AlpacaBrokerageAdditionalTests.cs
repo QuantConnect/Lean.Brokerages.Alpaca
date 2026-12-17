@@ -105,11 +105,15 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
         public void ConnectWhenHandshakeLimitIsReachedRetriesUntilConnected()
         {
             // Arrange
-            for (var i = 0; i < 10; i++)
+            var connectUntilRefused = new TestDelegate(() =>
             {
-                using var webSocket = new ClientWebSocket();
-                webSocket.ConnectAsync(Environments.Paper.AlpacaStreamingApi, CancellationToken.None).SynchronouslyAwaitTask();
-            }
+                for (var i = 0; i <= 10; i++)
+                {
+                    using var webSocket = new ClientWebSocket();
+                    webSocket.ConnectAsync(Environments.Paper.AlpacaStreamingApi, CancellationToken.None).SynchronouslyAwaitTask();
+                }
+            });
+            Assert.That(connectUntilRefused, Throws.InstanceOf<WebSocketException>(), "Alpaca refused none of the 11 connection requests, so the limit was not reached");
 
             // Act
             _alpacaBrokerage.Connect();
