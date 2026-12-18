@@ -53,10 +53,11 @@ namespace QuantConnect.Brokerages.Alpaca
         /// <summary>
         /// How many times <see cref="Connect"/> tries the order stream when Alpaca answers the connection request with HTTP 429.
         /// </summary>
-        private const int MaxConnectionAttempts = 10;
+        private const int MaxConnectionAttempts = 15;
 
         /// <summary>
-        /// How long <see cref="Connect"/> waits past the reset time that Alpaca gives with an HTTP 429, before it tries again.
+        /// How long <see cref="Connect"/> waits past the reset time that Alpaca gives with an HTTP 429, before it tries again,
+        /// multiplied by the attempt number. When the HTTP 429 has no reset time, this is the whole wait.
         /// </summary>
         private static readonly TimeSpan _rateLimitResetMargin = TimeSpan.FromSeconds(5);
 
@@ -1237,9 +1238,13 @@ namespace QuantConnect.Brokerages.Alpaca
                     ConnectAndAuthenticate(_orderStreamingClient);
                     break;
                 }
-                catch (InvalidOperationException exception) when (attempt < MaxConnectionAttempts && exception.InnerException is RateLimitExceededException { RateLimitValues: not null } rateLimitException)
+                catch (InvalidOperationException exception) when (attempt < MaxConnectionAttempts && exception.InnerException is RateLimitExceededException rateLimitException)
                 {
-                    var delay = Time.Max(rateLimitException.RateLimitValues.ResetTimeUtc - DateTime.UtcNow, TimeSpan.Zero) + _rateLimitResetMargin;
+                    var delay = _rateLimitResetMargin * attempt;
+                    if (rateLimitException.RateLimitValues != null)
+                    {
+                        delay += Time.Max(rateLimitException.RateLimitValues.ResetTimeUtc - DateTime.UtcNow, TimeSpan.Zero);
+                    }
                     Log.Trace($"{nameof(AlpacaBrokerage)}.{nameof(Connect)}: {rateLimitException.Message} Attempt {attempt} of {MaxConnectionAttempts}, next attempt in {(int)delay.TotalSeconds} seconds.");
                     if (_cancellationTokenSource.Token.WaitHandle.WaitOne(delay))
                     {
