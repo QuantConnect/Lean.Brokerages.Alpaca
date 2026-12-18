@@ -17,9 +17,11 @@ using Moq;
 using System;
 using Alpaca.Markets;
 using NUnit.Framework;
+using System.Threading;
 using QuantConnect.Util;
 using QuantConnect.Tests;
 using QuantConnect.Packets;
+using System.Net.WebSockets;
 using QuantConnect.Interfaces;
 using System.Collections.Generic;
 using QuantConnect.Securities;
@@ -78,6 +80,65 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
             Assert.IsTrue(brokerage.IsConnected);
 
             brokerage.Disconnect();
+        }
+
+        [Test]
+        public void ConnectAndAuthenticateWhenHandshakeAnsweredWith429ThrowsWithHttpStatus()
+        {
+            // Arrange
+            var rateLimitValues = Mock.Of<IRateLimitValues>(x => x.Limit == 10 && x.Remaining == 0 && x.ResetTimeUtc == new DateTime(2026, 12, 17, 12, 55, 26));
+            var rateLimitException = new RateLimitExceededException(rateLimitValues, new WebSocketException("The server returned status code '429' when status code '101' was expected."));
+            var streamingClient = new Mock<IAlpacaStreamingClient>();
+            streamingClient.Setup(x => x.ConnectAndAuthenticateAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => streamingClient.Raise(x => x.OnError += null, rateLimitException))
+                .ReturnsAsync(AuthStatus.Unauthorized);
+
+            // Act
+            var exception = Assert.Throws<InvalidOperationException>(() => AlpacaBrokerage.ConnectAndAuthenticate(streamingClient.Object));
+
+            // Assert
+            Assert.That(exception.Message, Does.Contain("429").And.Not.Contain("Unauthorized"));
+            Assert.That(exception.InnerException, Is.SameAs(rateLimitException));
+        }
+
+        [Test, Explicit("Uses up the 10 order stream connections per minute that Alpaca allows from one address, then waits for the next minute")]
+        public void ConnectWhenHandshakeLimitIsReachedRetriesUntilConnected()
+        {
+            // Arrange
+            var (apiKey, apiKeySecret, _, _) = AlpacaBrokerageTestHelpers.GetConfigParameters();
+            var rateLimitException = default(RateLimitExceededException);
+            for (var i = 0; i <= 10 && rateLimitException == null; i++)
+            {
+                using var streamingClient = Environments.Paper.GetAlpacaStreamingClient(new SecretKey(apiKey, apiKeySecret));
+                var onError = new Action<Exception>(exception =>
+                {
+                    rateLimitException ??= exception as RateLimitExceededException;
+                });
+                streamingClient.OnError += onError;
+                try
+                {
+                    streamingClient.ConnectAndAuthenticateAsync().SynchronouslyAwaitTask();
+                    streamingClient.DisconnectAsync().SynchronouslyAwaitTask();
+                }
+                finally
+                {
+                    streamingClient.OnError -= onError;
+                }
+            }
+            Assert.That(rateLimitException, Is.Not.Null, "Alpaca refused none of the 11 connection requests, so the limit was not reached");
+            Assert.That(rateLimitException.RateLimitValues, Is.Not.Null);
+            Assert.That(rateLimitException.RateLimitValues.Limit, Is.GreaterThan(0));
+            Assert.That(rateLimitException.RateLimitValues.Remaining, Is.EqualTo(0));
+            Assert.That(rateLimitException.RateLimitValues.ResetTimeUtc, Is.GreaterThan(DateTime.UtcNow));
+
+            // Act
+            _alpacaBrokerage.Connect();
+
+            // Assert
+            Assert.That(_alpacaBrokerage.IsConnected, Is.True);
+            Assert.That(DateTime.UtcNow, Is.GreaterThan(rateLimitException.RateLimitValues.ResetTimeUtc), "Connect did not wait for the rate limit reset");
+
+            _alpacaBrokerage.Disconnect();
         }
 
         private static IEnumerable<Symbol> QuoteSymbolParameters
