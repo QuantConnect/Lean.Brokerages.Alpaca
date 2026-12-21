@@ -1827,6 +1827,43 @@
             Gets Alpaca options streaming API base URL for this environment.
             </summary>
         </member>
+        <member name="T:Alpaca.Markets.RateLimitExceededException">
+            <summary>
+            Represents a web socket connection request rejected by Alpaca with the HTTP 429 (Too Many Requests) status code.
+            </summary>
+        </member>
+        <member name="M:Alpaca.Markets.RateLimitExceededException.#ctor">
+            <summary>
+            Creates new instance of <see cref="T:Alpaca.Markets.RateLimitExceededException"/> class.
+            </summary>
+        </member>
+        <member name="M:Alpaca.Markets.RateLimitExceededException.#ctor(System.String)">
+            <summary>
+            Creates new instance of <see cref="T:Alpaca.Markets.RateLimitExceededException"/> class with specified error message.
+            </summary>
+            <param name="message">The message that describes the error.</param>
+        </member>
+        <member name="M:Alpaca.Markets.RateLimitExceededException.#ctor(System.String,System.Exception)">
+            <summary>
+            Creates new instance of <see cref="T:Alpaca.Markets.RateLimitExceededException"/> class with
+            specified error message and reference to the inner exception that is the cause of this exception.
+            </summary>
+            <param name="message">The message that describes the error.</param>
+            <param name="inner">The exception that is the cause of this exception.</param>
+        </member>
+        <member name="M:Alpaca.Markets.RateLimitExceededException.#ctor(Alpaca.Markets.IRateLimitValues,System.Exception)">
+            <summary>
+            Creates new instance of <see cref="T:Alpaca.Markets.RateLimitExceededException"/> class with the rate limit values
+            returned by the server and reference to the inner exception that is the cause of this exception.
+            </summary>
+            <param name="rateLimitValues">The rate limit values returned by the server with the rejected request.</param>
+            <param name="inner">The exception that is the cause of this exception.</param>
+        </member>
+        <member name="P:Alpaca.Markets.RateLimitExceededException.RateLimitValues">
+            <summary>
+            Gets the rate limit values returned by the server with the rejected request, if any.
+            </summary>
+        </member>
         <member name="T:Alpaca.Markets.RequestValidationException">
             <summary>
             Represents exception information for request input data validation errors.

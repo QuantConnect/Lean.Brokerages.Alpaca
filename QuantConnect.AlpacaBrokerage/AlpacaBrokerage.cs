@@ -50,6 +50,17 @@ namespace QuantConnect.Brokerages.Alpaca
     [BrokerageFactory(typeof(AlpacaBrokerageFactory))]
     public partial class AlpacaBrokerage : Brokerage
     {
+        /// <summary>
+        /// How many times <see cref="Connect"/> tries the order stream when Alpaca answers the connection request with HTTP 429.
+        /// </summary>
+        private const int MaxConnectionAttempts = 15;
+
+        /// <summary>
+        /// How long <see cref="Connect"/> waits past the reset time that Alpaca gives with an HTTP 429, before it tries again,
+        /// multiplied by the attempt number. When the HTTP 429 has no reset time, this is the whole wait.
+        /// </summary>
+        private static readonly TimeSpan _rateLimitResetMargin = TimeSpan.FromSeconds(5);
+
         private IDataAggregator _aggregator;
 
         private IOrderProvider _orderProvider;
@@ -1220,7 +1231,27 @@ namespace QuantConnect.Brokerages.Alpaca
                 return;
             }
 
-            ConnectAndAuthenticate(_orderStreamingClient);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    ConnectAndAuthenticate(_orderStreamingClient);
+                    break;
+                }
+                catch (InvalidOperationException exception) when (attempt < MaxConnectionAttempts && exception.InnerException is RateLimitExceededException rateLimitException)
+                {
+                    var delay = _rateLimitResetMargin * attempt;
+                    if (rateLimitException.RateLimitValues != null)
+                    {
+                        delay += Time.Max(rateLimitException.RateLimitValues.ResetTimeUtc - DateTime.UtcNow, TimeSpan.Zero);
+                    }
+                    Log.Trace($"{nameof(AlpacaBrokerage)}.{nameof(Connect)}: {rateLimitException.Message} Attempt {attempt} of {MaxConnectionAttempts}, next attempt in {(int)delay.TotalSeconds} seconds.");
+                    if (_cancellationTokenSource.Token.WaitHandle.WaitOne(delay))
+                    {
+                        throw;
+                    }
+                }
+            }
             _connected = true;
         }
 
@@ -1229,17 +1260,30 @@ namespace QuantConnect.Brokerages.Alpaca
         /// Throws <see cref="InvalidOperationException"/> if authentication fails.
         /// </summary>
         /// <param name="client">The streaming client to connect and authenticate.</param>
-        private static void ConnectAndAuthenticate(IStreamingClient streamingClient)
+        internal static void ConnectAndAuthenticate(IStreamingClient streamingClient)
         {
             if (streamingClient is AlpacaStreamingClientWrapper s && s.IsOpenAndAuthorized)
             {
                 return;
             }
 
-            var authorizedStatus = streamingClient.ConnectAndAuthenticateAsync().SynchronouslyAwaitTaskResult();
-            if (authorizedStatus != AuthStatus.Authorized)
+            var connectionError = default(Exception);
+            var onError = new Action<Exception>(exception => connectionError = exception);
+            if (streamingClient is IAlpacaStreamingClient)
             {
-                throw new InvalidOperationException($"Connect(): Failed to connect to {streamingClient.GetStreamingClientName()}. Status: {authorizedStatus}");
+                streamingClient.OnError += onError;
+            }
+            try
+            {
+                var authorizedStatus = streamingClient.ConnectAndAuthenticateAsync().SynchronouslyAwaitTaskResult();
+                if (authorizedStatus != AuthStatus.Authorized)
+                {
+                    throw new InvalidOperationException($"Connect(): Failed to connect to {streamingClient.GetStreamingClientName()}. {connectionError?.Message ?? $"Status: {authorizedStatus}"}", connectionError);
+                }
+            }
+            finally
+            {
+                streamingClient.OnError -= onError;
             }
         }
 
