@@ -51,7 +51,7 @@ public partial class AlpacaBrokerage : IDataQueueUniverseProvider
             nextPageToken = response.NextPageToken;
             foreach (var res in response.Items)
             {
-                yield return _symbolMapper.GetLeanSymbol(AssetClass.UsOption, res.Symbol);
+                yield return _symbolMapper.GetLeanOptionSymbol(res.Symbol, res.UnderlyingSymbol);
             }
             optionContractRequest.Pagination.Token = nextPageToken;
         } while (!string.IsNullOrEmpty(nextPageToken));
