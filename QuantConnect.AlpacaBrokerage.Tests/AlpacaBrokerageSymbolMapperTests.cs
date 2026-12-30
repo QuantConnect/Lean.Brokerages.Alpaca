@@ -13,7 +13,9 @@
  * limitations under the License.
 */
 
+using Moq;
 using System;
+using System.Threading;
 using Alpaca.Markets;
 using NUnit.Framework;
 using QuantConnect.Tests;
@@ -154,6 +156,145 @@ namespace QuantConnect.Brokerages.Alpaca.Tests
                 default:
                     throw new NotSupportedException();
             }
+        }
+    }
+
+    [TestFixture]
+    public class AlpacaBrokerageSymbolMapperUnitTests
+    {
+        [TestCase("AIV1270115C00002500", "AIV", "AIV1", "2027/01/15", OptionRight.Call, 2.5)]
+        [TestCase("SQQQ2270115P00018000", "SQQQ", "SQQQ2", "2027/01/15", OptionRight.Put, 18)]
+        public void ParsesAdjustedOptionTicker(string brokerageTicker, string expectedUnderlying, string expectedRoot, DateTime expectedExpiry, OptionRight expectedRight, decimal expectedStrike)
+        {
+            var leanSymbol = AlpacaBrokerageSymbolMapper.ParseOptionTicker(brokerageTicker);
+
+            var expected = Symbol.CreateOption(
+                Symbol.Create(expectedUnderlying, SecurityType.Equity, Market.USA),
+                expectedRoot,
+                Market.USA,
+                OptionStyle.American,
+                expectedRight,
+                expectedStrike,
+                expectedExpiry);
+
+            Assert.That(leanSymbol, Is.EqualTo(expected));
+            Assert.That(leanSymbol.ID.Symbol, Is.EqualTo(expectedRoot));
+            Assert.That(leanSymbol.Underlying.Value, Is.EqualTo(expectedUnderlying));
+        }
+
+        [Test]
+        public void ParsesStandardAndIndexOptionTickers()
+        {
+            var equityOption = AlpacaBrokerageSymbolMapper.ParseOptionTicker("AAPL240614C00100000");
+            Assert.That(equityOption.SecurityType, Is.EqualTo(SecurityType.Option));
+            Assert.That(equityOption.ID.Symbol, Is.EqualTo("AAPL"));
+            Assert.That(equityOption.Underlying.Value, Is.EqualTo("AAPL"));
+            Assert.That(equityOption.ID.StrikePrice, Is.EqualTo(100m));
+            Assert.That(equityOption.ID.Date, Is.EqualTo(new DateTime(2024, 6, 14)));
+            Assert.That(equityOption.ID.OptionRight, Is.EqualTo(OptionRight.Call));
+
+            var indexOption = AlpacaBrokerageSymbolMapper.ParseOptionTicker("SPXW241220P05000000");
+            Assert.That(indexOption.SecurityType, Is.EqualTo(SecurityType.IndexOption));
+            Assert.That(indexOption.ID.Symbol, Is.EqualTo("SPXW"));
+            Assert.That(indexOption.Underlying.Value, Is.EqualTo("SPX"));
+            Assert.That(indexOption.Underlying.SecurityType, Is.EqualTo(SecurityType.Index));
+        }
+
+        [TestCase("")]
+        [TestCase("INVALID")]
+        [TestCase("1234240614C00100000")]
+        [TestCase("aapl240614C00100000")]
+        public void RejectsInvalidOptionTickers(string brokerageTicker)
+        {
+            Assert.Throws<ArgumentException>(() => AlpacaBrokerageSymbolMapper.ParseOptionTicker(brokerageTicker));
+        }
+
+        [Test]
+        public void GetLeanSymbolResolvesAdjustedOptionUnderlyingFromAlpacaAndCaches()
+        {
+            var tradingClient = new Mock<IAlpacaTradingClient>();
+            tradingClient.Setup(c => c.ListAssetsAsync(It.IsAny<AssetsRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<IAsset>());
+
+            var contract = new Mock<IOptionContract>();
+            contract.Setup(c => c.UnderlyingSymbol).Returns("NEW");
+            tradingClient.Setup(c => c.GetOptionContractBySymbolAsync("OLD1270115C00002500", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(contract.Object);
+
+            var mapper = new AlpacaBrokerageSymbolMapper(tradingClient.Object);
+
+            var first = mapper.GetLeanSymbol(AssetClass.UsOption, "OLD1270115C00002500");
+            var second = mapper.GetLeanSymbol(AssetClass.UsOption, "OLD1270115C00002500");
+
+            var expected = Symbol.CreateOption(
+                Symbol.Create("NEW", SecurityType.Equity, Market.USA),
+                "OLD1",
+                Market.USA,
+                OptionStyle.American,
+                OptionRight.Call,
+                2.5m,
+                new DateTime(2027, 1, 15));
+
+            Assert.That(first, Is.EqualTo(expected));
+            Assert.That(second, Is.EqualTo(expected));
+            tradingClient.Verify(c => c.GetOptionContractBySymbolAsync("OLD1270115C00002500", It.IsAny<CancellationToken>()), Times.Once);
+
+            // Standard letter-only roots must not query Alpaca's option contract endpoint
+            var standard = mapper.GetLeanSymbol(AssetClass.UsOption, "AAPL240614C00100000");
+            Assert.That(standard.ID.Symbol, Is.EqualTo("AAPL"));
+            tradingClient.Verify(c => c.GetOptionContractBySymbolAsync("AAPL240614C00100000", It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Test]
+        public void GetLeanSymbolFallsBackToStrippingDigitsWhenContractLookupFails()
+        {
+            var tradingClient = new Mock<IAlpacaTradingClient>();
+            tradingClient.Setup(c => c.ListAssetsAsync(It.IsAny<AssetsRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<IAsset>());
+            tradingClient.Setup(c => c.GetOptionContractBySymbolAsync("AIV1270115C00002500", It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("Contract not found"));
+
+            var mapper = new AlpacaBrokerageSymbolMapper(tradingClient.Object);
+
+            var leanSymbol = mapper.GetLeanSymbol(AssetClass.UsOption, "AIV1270115C00002500");
+
+            var expected = Symbol.CreateOption(
+                Symbol.Create("AIV", SecurityType.Equity, Market.USA),
+                "AIV1",
+                Market.USA,
+                OptionStyle.American,
+                OptionRight.Call,
+                2.5m,
+                new DateTime(2027, 1, 15));
+
+            Assert.That(leanSymbol, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void GetLeanOptionSymbolCachesAdjustedRootAndIgnoresUnderlyingForLetterOnlyRoot()
+        {
+            var tradingClient = new Mock<IAlpacaTradingClient>();
+            tradingClient.Setup(c => c.ListAssetsAsync(It.IsAny<AssetsRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<IAsset>());
+
+            var mapper = new AlpacaBrokerageSymbolMapper(tradingClient.Object);
+
+            // Adjusted root: uses and caches underlyingSymbol so GetLeanSymbol avoids API lookup
+            var adjustedFromUniverse = mapper.GetLeanOptionSymbol("OLD1270115C00002500", "NEW");
+            var adjustedFromMapper = mapper.GetLeanSymbol(AssetClass.UsOption, "OLD1270115C00002500");
+
+            Assert.That(adjustedFromUniverse, Is.EqualTo(adjustedFromMapper));
+            Assert.That(adjustedFromUniverse.ID.Symbol, Is.EqualTo("OLD1"));
+            Assert.That(adjustedFromUniverse.Underlying.Value, Is.EqualTo("NEW"));
+            tradingClient.Verify(c => c.GetOptionContractBySymbolAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+            // Letter-only root whose underlying differs (e.g. BRKB vs BRK.B): parses as before and matches GetLeanSymbol
+            var letterOnlyFromUniverse = mapper.GetLeanOptionSymbol("BRKB240614C00400000", "BRK.B");
+            var letterOnlyFromMapper = mapper.GetLeanSymbol(AssetClass.UsOption, "BRKB240614C00400000");
+
+            Assert.That(letterOnlyFromUniverse, Is.EqualTo(letterOnlyFromMapper));
+            Assert.That(letterOnlyFromUniverse.ID.Symbol, Is.EqualTo("BRKB"));
+            Assert.That(letterOnlyFromUniverse.Underlying.Value, Is.EqualTo("BRKB"));
         }
     }
 }

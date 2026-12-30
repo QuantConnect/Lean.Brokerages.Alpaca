@@ -16,8 +16,10 @@
 using System;
 using System.Linq;
 using Alpaca.Markets;
+using QuantConnect.Logging;
 using QuantConnect.Securities;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using QuantConnect.Securities.IndexOption;
 using System.Text.RegularExpressions;
 
@@ -48,9 +50,16 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
     /// - strike: 00100000 (100.000)
     /// </example>
     private static readonly Regex _optionBrokerageTickerRegex = new Regex(
-        @"^(?<symbol>[A-Z]+)(?<year>\d{2})(?<month>\d{2})(?<day>\d{2})(?<right>[CP])(?<strike>\d{8})$",
+        @"^(?<symbol>[A-Z]+[0-9]*)(?<year>\d{2})(?<month>\d{2})(?<day>\d{2})(?<right>[CP])(?<strike>\d{8})$",
         RegexOptions.Compiled
         );
+
+    private readonly IAlpacaTradingClient _alpacaTradingClient;
+
+    /// <summary>
+    /// Cache mapping adjusted option roots (e.g. AIV1) to their underlying equity symbol (e.g. AIV).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _optionUnderlyingByRoot = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Dictionary that maps Lean symbols to brokerage symbols for crypto assets.
@@ -82,6 +91,7 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
     /// </remarks>
     public AlpacaBrokerageSymbolMapper(IAlpacaTradingClient alpacaTradingClient)
     {
+        _alpacaTradingClient = alpacaTradingClient ?? throw new ArgumentNullException(nameof(alpacaTradingClient));
         var symbolPropertiesDatabase = SymbolPropertiesDatabase.FromDataFolder();
         var existingCryptoSymbols = symbolPropertiesDatabase.GetSymbolPropertiesList(Market.Coinbase, SecurityType.Crypto)
             .Select(entry => entry.Key.Symbol)
@@ -153,7 +163,7 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
             case AssetClass.UsEquity:
                 return Symbol.Create(brokerageSymbol, SecurityType.Equity, Market.USA);
             case AssetClass.UsOption:
-                return ParseOptionTicker(brokerageSymbol);
+                return ParseOptionTicker(brokerageSymbol, ResolveOptionUnderlying(brokerageSymbol));
             case AssetClass.Crypto:
                 return Symbol.Create(brokerageSymbol.Replace("/", ""), SecurityType.Crypto, Market.Coinbase);
             default:
@@ -179,12 +189,51 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
     }
 
     /// <summary>
+    /// Parses an option ticker string into a Lean <see cref="Symbol"/>, caching
+    /// <paramref name="underlyingSymbol"/> for adjusted roots (roots containing digits)
+    /// so subsequent <see cref="GetLeanSymbol(AssetClass?, string)"/> calls avoid API lookups.
+    /// </summary>
+    /// <param name="brokerageSymbol">The brokerage option ticker string.</param>
+    /// <param name="underlyingSymbol">The underlying equity ticker reported by Alpaca.</param>
+    /// <returns>A <see cref="Symbol"/> representing the parsed option contract.</returns>
+    public Symbol GetLeanOptionSymbol(string brokerageSymbol, string underlyingSymbol)
+    {
+        if (!string.IsNullOrEmpty(underlyingSymbol))
+        {
+            var match = _optionBrokerageTickerRegex.Match(brokerageSymbol);
+            if (match.Success)
+            {
+                var root = match.Groups["symbol"].Value;
+                if (root.Any(char.IsDigit))
+                {
+                    _optionUnderlyingByRoot[root] = underlyingSymbol;
+                }
+            }
+        }
+
+        return ParseOptionTicker(brokerageSymbol, underlyingSymbol);
+    }
+
+    /// <summary>
     /// Parses an option ticker string into a Symbol object.
     /// </summary>
     /// <param name="brokerageTicker">The option ticker string to parse.</param>
     /// <returns>A Symbol object representing the parsed option ticker.</returns>
     /// <exception cref="ArgumentException">Thrown when the ticker format is invalid.</exception>
     public static Symbol ParseOptionTicker(string brokerageTicker)
+    {
+        return ParseOptionTicker(brokerageTicker, null);
+    }
+
+    /// <summary>
+    /// Parses an option ticker string into a Symbol object, using <paramref name="underlyingTicker"/>
+    /// when the option root differs from its underlying equity ticker (e.g. adjusted contracts).
+    /// </summary>
+    /// <param name="brokerageTicker">The option ticker string to parse.</param>
+    /// <param name="underlyingTicker">Optional underlying equity ticker for adjusted contracts.</param>
+    /// <returns>A Symbol object representing the parsed option ticker.</returns>
+    /// <exception cref="ArgumentException">Thrown when the ticker format is invalid.</exception>
+    public static Symbol ParseOptionTicker(string brokerageTicker, string underlyingTicker)
     {
         var match = _optionBrokerageTickerRegex.Match(brokerageTicker);
 
@@ -204,8 +253,59 @@ public class AlpacaBrokerageSymbolMapper : ISymbolMapper
             return Symbol.CreateOption(index, ticker, Market.USA, SecurityType.IndexOption.DefaultOptionStyle(), optionRight, strike, expiryDate);
         }
 
-        var underlying = Symbol.Create(ticker, SecurityType.Equity, Market.USA);
+        var resolvedUnderlying = ticker.Any(char.IsDigit)
+            ? (!string.IsNullOrEmpty(underlyingTicker)
+                ? underlyingTicker
+                : ticker.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9'))
+            : ticker;
+
+        var underlying = Symbol.Create(resolvedUnderlying, SecurityType.Equity, Market.USA);
+        if (!string.Equals(ticker, resolvedUnderlying, StringComparison.OrdinalIgnoreCase))
+        {
+            return Symbol.CreateOption(underlying, ticker, Market.USA, SecurityType.Option.DefaultOptionStyle(), optionRight, strike, expiryDate);
+        }
+
         return Symbol.CreateOption(underlying, Market.USA, SecurityType.Option.DefaultOptionStyle(), optionRight, strike, expiryDate);
+    }
+
+    /// <summary>
+    /// Resolves the underlying equity symbol for an adjusted option contract via Alpaca's option contract API.
+    /// Returns null for standard letter-only roots or if the lookup fails.
+    /// </summary>
+    private string ResolveOptionUnderlying(string brokerageSymbol)
+    {
+        var match = _optionBrokerageTickerRegex.Match(brokerageSymbol);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var root = match.Groups["symbol"].Value;
+        if (!root.Any(char.IsDigit))
+        {
+            return null;
+        }
+
+        if (_optionUnderlyingByRoot.TryGetValue(root, out var cachedUnderlying))
+        {
+            return cachedUnderlying;
+        }
+
+        try
+        {
+            var contract = _alpacaTradingClient.GetOptionContractBySymbolAsync(brokerageSymbol).SynchronouslyAwaitTaskResult();
+            if (!string.IsNullOrEmpty(contract?.UnderlyingSymbol))
+            {
+                _optionUnderlyingByRoot[root] = contract.UnderlyingSymbol;
+                return contract.UnderlyingSymbol;
+            }
+        }
+        catch (Exception err)
+        {
+            Log.Error(err, $"AlpacaBrokerageSymbolMapper.ResolveOptionUnderlying(): Failed to resolve underlying for '{brokerageSymbol}'; falling back to stripping trailing digits.");
+        }
+
+        return null;
     }
 
     /// <summary>
